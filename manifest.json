@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "炫彩鼠标光标 Cursor Magic",
+  "version": "1.0.0",
+  "description": "进入页面时自动应用炫酷的自定义鼠标样式，支持多种光标特效一键切换",
+  "permissions": ["storage"],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "炫彩鼠标光标"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_start"
+    }
+  ]
+}

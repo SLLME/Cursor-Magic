@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>炫彩鼠标光标</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="header">
+    <div class="header-icon">✦</div>
+    <div>
+      <h1>炫彩鼠标光标</h1>
+      <p>进入页面自动生效，点击切换样式</p>
+    </div>
+    <label class="switch">
+      <input type="checkbox" id="enableToggle" checked />
+      <span class="slider"></span>
+    </label>
+  </div>
+
+  <div class="list" id="styleList"></div>
+
+  <div class="footer">默认：彩虹 · 移动拖出光丝，悬停绽放，点击星芒</div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
