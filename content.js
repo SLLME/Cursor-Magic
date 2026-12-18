@@ -21,7 +21,8 @@
     pressed: false,
     visible: false,
     speed: 0,
-    lastPoint: null
+    lastPoint: null,
+    pendingPoint: null
   };
 
   const host = document.createElement('div');
@@ -32,7 +33,7 @@
 
   const styleEl = document.createElement('style');
   styleEl.textContent = [
-    'canvas { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; }',
+    'canvas { position: fixed; left: 0; top: 0; width: 0; height: 0; pointer-events: none; }',
     '.cm-spark, .cm-burst { position: fixed; top: 0; left: 0; pointer-events: none; box-sizing: border-box; }',
     '.cm-spark {',
     '  width: 15px; height: 19px;',
@@ -67,32 +68,62 @@
   shadow.appendChild(spark);
 
   const trail = [];
-  const MAX_TRAIL = 72;
+  const MAX_TRAIL = 56;
   const MAX_TRAIL_LENGTH = 420;
   const MAX_SEGMENT = 140;
-  const SAMPLE_DISTANCE = 12;
+  const SAMPLE_DISTANCE = 14;
   const TRAIL_LIFETIME = 900;
   const CURSOR_HIDDEN_CLASS = 'cm-cursor-hidden';
   let frameId = 0;
   let lastFrameTime = 0;
+  let lastAccentTime = 0;
   let enabled = true;
 
   host.dataset.reduced = reduceMotion ? 'true' : 'false';
 
   function resize() {
     if (!ctx) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const width = Math.max(1, Math.round(window.innerWidth * dpr));
-    const height = Math.max(1, Math.round(window.innerHeight * dpr));
-    if (canvas.width === width && canvas.height === height) return;
-    canvas.width = width;
-    canvas.height = height;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    if (trail.length) requestFrame();
+    if (trail.length || state.pendingPoint) requestFrame();
   }
 
   function clearCanvas() {
-    if (ctx) ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+    if (!ctx) return;
+    canvas.style.width = '0px';
+    canvas.style.height = '0px';
+    if (canvas.width !== 1) canvas.width = 1;
+    if (canvas.height !== 1) canvas.height = 1;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, 1, 1);
+  }
+
+  function measureTrailBounds(points, margin) {
+    let minX = window.innerWidth;
+    let minY = window.innerHeight;
+    for (const point of points) {
+      minX = Math.min(minX, point.x);
+      minY = Math.min(minY, point.y);
+    }
+    return {
+      x: Math.max(0, Math.min(window.innerWidth, minX - margin)),
+      y: Math.max(0, Math.min(window.innerHeight, minY - margin))
+    };
+  }
+
+  function renderTrail(points, timestamp) {
+    if (!ctx || points.length < 2) return;
+    const bounds = measureTrailBounds(points, 16);
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const canvasPixels = Math.ceil(480 * dpr);
+    if (canvas.width !== canvasPixels) canvas.width = canvasPixels;
+    if (canvas.height !== canvasPixels) canvas.height = canvasPixels;
+    canvas.style.left = bounds.x + 'px';
+    canvas.style.top = bounds.y + 'px';
+    canvas.style.width = '480px';
+    canvas.style.height = '480px';
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.setTransform(dpr, 0, 0, dpr, -bounds.x * dpr, -bounds.y * dpr);
+    drawTrail(points, timestamp);
   }
 
   window.addEventListener('resize', resize, { passive: true });
@@ -109,13 +140,15 @@
     return (hues[0] + (hues[1] - hues[0]) * progress) % 360;
   }
 
-  function updateAccent(now) {
+  function updateAccent(now, force) {
+    if (!force && now - lastAccentTime < 40) return;
+    lastAccentTime = now;
     const hue = currentHue(now);
     const color = 'hsl(' + hue + ', 92%, 62%)';
     host.style.setProperty('--cursor-color', color);
     host.style.setProperty('--ripple-color', color);
   }
-  updateAccent(performance.now());
+  updateAccent(performance.now(), true);
 
   function requestFrame() {
     if (!frameId && enabled && !reduceMotion) {
@@ -125,6 +158,7 @@
 
   function stopTrail() {
     trail.length = 0;
+    state.pendingPoint = null;
     state.speed = 0;
     lastFrameTime = 0;
     if (frameId) {
@@ -250,22 +284,23 @@
       ctx.moveTo(points[i - 1].x, points[i - 1].y);
       ctx.lineTo(point.x, point.y);
       ctx.stroke();
-
-      ctx.strokeStyle = 'rgba(255,255,255,' + alpha * 0.24 + ')';
-      ctx.lineWidth = Math.max(0.35, width * 0.28);
-      ctx.beginPath();
-      ctx.moveTo(points[i - 1].x, points[i - 1].y);
-      ctx.lineTo(point.x, point.y);
-      ctx.stroke();
     }
   }
 
   function drawFrame(timestamp) {
     frameId = 0;
     if (!enabled || !state.visible || reduceMotion) {
+      state.pendingPoint = null;
       lastFrameTime = 0;
       clearCanvas();
       return;
+    }
+
+    if (state.pendingPoint) {
+      const point = state.pendingPoint;
+      state.pendingPoint = null;
+      addTrailSegment(point, point.time);
+      state.lastPoint = { x: point.x, y: point.y, time: point.time };
     }
 
     const points = [];
@@ -281,8 +316,8 @@
       if (life > 0) points.push({ x: point.x, y: point.y, life });
     }
 
-    clearCanvas();
-    if (points.length > 1) drawTrail(smoothTrail(points), timestamp);
+    if (points.length > 1) renderTrail(smoothTrail(points), timestamp);
+    else clearCanvas();
     const elapsed = lastFrameTime ? Math.max(0, timestamp - lastFrameTime) : 16.67;
     state.speed *= Math.pow(0.88, elapsed / 16.67);
     lastFrameTime = timestamp;
@@ -292,7 +327,9 @@
   }
 
   function setHover(target) {
-    state.hover = isInteractive(target);
+    const nextHover = isInteractive(target);
+    if (nextHover === state.hover) return;
+    state.hover = nextHover;
     host.dataset.hover = state.hover ? 'true' : 'false';
   }
 
@@ -308,15 +345,15 @@
 
     state.mx = point.x;
     state.my = point.y;
-    setHover(event.target);
     updateAccent(now);
     spark.style.transform = 'translate3d(' + point.x + 'px,' + point.y + 'px,0) translate(-50%,-50%)';
 
     if (enabled && !reduceMotion) {
-      addTrailSegment(point, now);
-      if (trail.length > 1) requestFrame();
+      state.pendingPoint = { x: point.x, y: point.y, time: now };
+      requestFrame();
+    } else {
+      state.lastPoint = { x: point.x, y: point.y, time: now };
     }
-    state.lastPoint = { x: point.x, y: point.y, time: now };
   }
 
   function hideCursor() {
@@ -342,10 +379,7 @@
   window.addEventListener('pointermove', onPointerMove, { passive: true });
   document.addEventListener('mouseover', (event) => setHover(event.target), { passive: true });
   document.addEventListener('mouseout', (event) => {
-    if (!event.relatedTarget) {
-      state.hover = false;
-      host.dataset.hover = 'false';
-    }
+    setHover(event.relatedTarget);
   }, { passive: true });
 
   document.addEventListener('pointerdown', (event) => {
@@ -357,6 +391,13 @@
       host.style.opacity = '1';
       spark.style.transform = 'translate3d(' + state.mx + 'px,' + state.my + 'px,0) translate(-50%,-50%)';
       updateAccent(performance.now());
+      if (!reduceMotion) {
+        const now = performance.now();
+        state.pendingPoint = { x: state.mx, y: state.my, time: now };
+        requestFrame();
+      } else {
+        state.lastPoint = { x: state.mx, y: state.my, time: performance.now() };
+      }
     }
     state.pressed = true;
     host.dataset.pressed = 'true';
@@ -375,7 +416,7 @@
 
   function applyTheme(name) {
     state.theme = THEMES[name] ? name : DEFAULT_THEME;
-    updateAccent(performance.now());
+    updateAccent(performance.now(), true);
   }
 
   function setEnabled(value) {
