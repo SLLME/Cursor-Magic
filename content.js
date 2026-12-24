@@ -72,12 +72,15 @@
   const MAX_TRAIL_LENGTH = 420;
   const MAX_SEGMENT = 140;
   const SAMPLE_DISTANCE = 14;
+  const MIN_MOVE = 1.2;
   const TRAIL_LIFETIME = 900;
   const CURSOR_HIDDEN_CLASS = 'cm-cursor-hidden';
   let frameId = 0;
   let lastFrameTime = 0;
   let lastAccentTime = 0;
   let enabled = true;
+  let scrollbarDragging = false;
+  let mouseHeld = false;
 
   host.dataset.reduced = reduceMotion ? 'true' : 'false';
 
@@ -184,6 +187,7 @@
     const last = state.lastPoint;
     if (!last) {
       trail.push({ x: point.x, y: point.y, bornAt: now });
+      state.lastPoint = { x: point.x, y: point.y, time: now };
       return;
     }
 
@@ -194,9 +198,12 @@
       trail.length = 0;
       trail.push({ x: point.x, y: point.y, bornAt: now });
       state.speed = 0;
+      state.lastPoint = { x: point.x, y: point.y, time: now };
       return;
     }
-    if (distance < 1.2) return;
+    // 低于阈值的移动不立即丢弃，而是保留 lastPoint 累加，
+    // 避免慢速移动或高刷新率下每帧位移不足 1.2px 导致拖尾空白。
+    if (distance < MIN_MOVE) return;
 
     state.speed += (Math.min(distance, 48) - state.speed) * 0.35;
     const steps = Math.max(1, Math.ceil(distance / SAMPLE_DISTANCE));
@@ -208,6 +215,7 @@
         bornAt: last.time + (now - last.time) * ratio
       });
     }
+    state.lastPoint = { x: point.x, y: point.y, time: now };
     trimTrail();
   }
 
@@ -300,13 +308,11 @@
       const point = state.pendingPoint;
       state.pendingPoint = null;
       addTrailSegment(point, point.time);
-      state.lastPoint = { x: point.x, y: point.y, time: point.time };
     }
 
     const points = [];
     while (trail.length && timestamp - trail[0].bornAt >= TRAIL_LIFETIME) trail.shift();
     if (trail.length < 2) {
-      trail.length = 0;
       lastFrameTime = 0;
       clearCanvas();
       return;
@@ -365,6 +371,37 @@
     host.dataset.hover = 'false';
     host.dataset.pressed = 'false';
     stopTrail();
+    mouseHeld = false;
+    setScrollbarDragging(false);
+  }
+
+  // 拖动原生滚动条时浏览器不会派发 pointermove/mousemove，自定义光标会“卡住”。
+  // 这里在按住鼠标且发生滚动时临时切回原生光标，松手后再恢复彩带光标。
+  function setScrollbarDragging(active) {
+    if (scrollbarDragging === active) return;
+    scrollbarDragging = active;
+    document.documentElement.classList.toggle(CURSOR_HIDDEN_CLASS, enabled && !active);
+    if (active) {
+      state.visible = false;
+      state.hover = false;
+      host.style.opacity = '0';
+      host.dataset.hover = 'false';
+      host.dataset.pressed = 'false';
+      stopTrail();
+    }
+  }
+
+  function endScrollbarDrag(x, y) {
+    if (!scrollbarDragging) return;
+    setScrollbarDragging(false);
+    if (enabled && typeof x === 'number' && typeof y === 'number') {
+      state.mx = x;
+      state.my = y;
+      state.visible = true;
+      host.style.opacity = '1';
+      spark.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0) translate(-50%,-50%)';
+      updateAccent(performance.now());
+    }
   }
 
   function spawnBurst(x, y) {
@@ -403,14 +440,29 @@
     host.dataset.pressed = 'true';
     if (!reduceMotion && enabled) spawnBurst(state.mx, state.my);
   });
-  document.addEventListener('pointerup', () => {
+  document.addEventListener('pointerup', (event) => {
     state.pressed = false;
     host.dataset.pressed = 'false';
+    mouseHeld = false;
+    endScrollbarDrag(event.clientX, event.clientY);
   });
   document.addEventListener('pointercancel', () => {
     state.pressed = false;
     host.dataset.pressed = 'false';
+    mouseHeld = false;
+    endScrollbarDrag();
   });
+  document.addEventListener('mouseup', (event) => {
+    mouseHeld = false;
+    endScrollbarDrag(event.clientX, event.clientY);
+  });
+  document.addEventListener('mousedown', (event) => {
+    if (event.button !== 0) return;
+    mouseHeld = true;
+  });
+  document.addEventListener('scroll', () => {
+    if (enabled && mouseHeld) setScrollbarDragging(true);
+  }, { capture: true, passive: true });
   document.addEventListener('mouseleave', hideCursor);
   window.addEventListener('blur', hideCursor);
 
@@ -422,7 +474,7 @@
   function setEnabled(value) {
     enabled = value !== false;
     host.style.display = enabled ? 'block' : 'none';
-    document.documentElement.classList.toggle(CURSOR_HIDDEN_CLASS, enabled);
+    document.documentElement.classList.toggle(CURSOR_HIDDEN_CLASS, enabled && !scrollbarDragging);
     if (!enabled) {
       state.pressed = false;
       host.dataset.pressed = 'false';
